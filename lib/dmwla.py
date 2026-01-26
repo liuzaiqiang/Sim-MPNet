@@ -300,7 +300,7 @@ class DynamicMemoryWeightsLossAttention(nn.Module):
                                                                          -1).contiguous()
 
         percentage = (self.warmup_iter_counter + 1) / self.warmup_total_iter * 0.5
-        print(f"percentage {percentage.item()}")
+        #print(f"percentage {percentage.item()}")
         sample_column_num = max(1, int(percentage * sampled_columns.shape[1]))
         sampled_columns_idx = torch.randint(sampled_columns.shape[1], size=(sample_column_num,))
         sampled_columns = sampled_columns[:, sampled_columns_idx]
@@ -316,8 +316,7 @@ class DynamicMemoryWeightsLossAttention(nn.Module):
     def forward(self, x, device="cuda", evaluation=False):
 
         if self._get_warmup_state():
-            print(
-                f"Warmup state? {self._get_warmup_state()} self.warmup_iter_counter {self.warmup_iter_counter.item()} self.warmup_total_iter {self.warmup_total_iter}")
+            #print( f"Warmup state? {self._get_warmup_state()} self.warmup_iter_counter {self.warmup_iter_counter.item()} self.warmup_total_iter {self.warmup_total_iter}")
             theta = self.theta(x)
             phi = self.phi(x)
             g = self.g(x)
