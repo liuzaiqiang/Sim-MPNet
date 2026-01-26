@@ -58,7 +58,9 @@ def decy_coefficient(layers):
     
 def attention(k, inchannel):
         mylayer = dmwla.DynamicMemoryWeightsLossAttention(
-            k, inchannel, nn.Conv2d, pool_size_per_cluster=100, 
+            k, inchannel, nn.Conv2d, pool_size_per_cluster=100,
+            #如果你想在 Synapse 数据集上训练，请修改 networks.py 的第 62 行，num_k=9 和 feature_dim=256。
+            # 如果你想在 ACDC 数据集上训练，请修改 networks.py 的第 62 行，为 num_k=4 和 feature_dim=128。如果你想在 SegPC-2021 数据集上训练，请修改 networks.py 的第 62 行，num_k=3 和 feature_dim=256。如果你想训练，请修改的第 62 行。如果你想训练，请在 ISIC-2018 数据集，请修改 networks.py 第 62 行，设为 num_k=2 和 feature_dim=256
             num_k=9, feature_dim=256, warmup_total_iter=2000, cp_momentum=0.3,
             cp_phi_momentum=0.95)
             
