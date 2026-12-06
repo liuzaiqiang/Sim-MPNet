@@ -1,3 +1,5 @@
+# DMW-LA：将特征投影为 theta/phi/g，warmup 使用空间注意力并收集原型；之后使用簇内记忆和全局上下文的双残差。
+# 训练中 W-LD 允许更新记忆，推理中必须固定记忆，避免病例顺序改变预测或测试数据进入后续训练。
 import functools
 
 import numpy as np
@@ -47,9 +49,11 @@ class DynamicMemoryWeightsLossAttention(nn.Module):
         self.phi = self.which_conv(
             self.ch, self.feature_dim, kernel_size=1, padding=0, bias=False)
 
-        self.phi_k = [self.which_conv(
+        # 动量分支必须注册为子模块，才能随模型迁移设备、完整进入 state_dict，并在重新加载后恢复记忆更新轨迹。
+        # 原实现使用普通 Python list，导致 phi_k 无法被 checkpoint 捕获；保留索引 [0] 与原计算路径。
+        self.phi_k = nn.ModuleList([self.which_conv(
             self.ch, self.feature_dim, kernel_size=1, padding=0,
-            bias=False).cuda()]
+            bias=False)])
 
         for param_phi, param_phi_k in zip(self.phi.parameters(), self.phi_k[0].parameters()):
             param_phi_k.data.copy_(param_phi.data)
@@ -324,8 +328,11 @@ class DynamicMemoryWeightsLossAttention(nn.Module):
             n, c, h, w = theta.shape
 
 
-            self.warmup_sampling(phi)
-            self._check_warmup_state()
+            # eval/no_grad 不会自动阻止 register_buffer 的原地更新，因此必须显式以 training 为条件。
+            # 验证时沿用当前 warmup 注意力公式，只读取输入，不推进计数、不采样、不聚类。
+            if self.training:
+                self.warmup_sampling(phi)
+                self._check_warmup_state()
 
 
             theta = theta.view(-1, self.feature_dim, x.shape[2] * x.shape[3])
@@ -426,7 +433,10 @@ class DynamicMemoryWeightsLossAttention(nn.Module):
 
             o = self.o(beta_residual)
 
-            with torch.no_grad():
+            # 原型池、原型均值及动量投影都是训练状态；仅训练阶段允许 W-LD 写入。
+            # no_grad 仅阻止 autograd 建图，不能替代这个状态保护。
+            if self.training:
+              with torch.no_grad():
                 phi_k = self.phi_k[0](x)
                 phi_k = torch.transpose(torch.transpose(phi_k, 0, 1).reshape(c, n * h * w), 0,
                                         1).contiguous()
@@ -461,6 +471,6 @@ class DynamicMemoryWeightsLossAttention(nn.Module):
 
     def _get_warmup_state(self):
 
-        return self.warmup_iter_counter.cpu() <= self.warmup_total_iter
+        return self.warmup_iter_counter.cpu() < self.warmup_total_iter
 
 

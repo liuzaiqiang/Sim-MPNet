@@ -22,6 +22,8 @@ from utils.utils import one_hot_encoder
 from utils.utils import DiceLoss
 from utils.utils import val_single_volume
 from utils.dataset_synapse import Synapse_dataset, RandomGenerator
+from utils.synapse_repro import evaluate, should_enter_topk, checkpoint_name, atomic_save
+import json
             
 def inference(args, model, best_performance):
     db_test = Synapse_dataset(base_dir=args.volume_path, split="test_vol", list_dir=args.list_dir, nclass=args.num_classes)
@@ -58,7 +60,7 @@ def trainer_synapse(args, model, snapshot_path):
     def worker_init_fn(worker_id):
         random.seed(args.seed + worker_id)
 
-    trainloader = DataLoader(db_train, batch_size=batch_size, shuffle=True, num_workers=8, pin_memory=True,
+    trainloader = DataLoader(db_train, batch_size=batch_size, shuffle=True, num_workers=args.num_workers, pin_memory=True,
                              worker_init_fn=worker_init_fn)
     if args.n_gpu > 1:
         model = nn.DataParallel(model)
@@ -81,11 +83,15 @@ def trainer_synapse(args, model, snapshot_path):
     print(ss)
     current_loss = 0.0
     previous_loss = 0.0
+    board = []
     for epoch_num in iterator:
-        
+        # 验证结束必须恢复 train，保证 BN 与记忆库按照作者训练逻辑更新。
+        model.train()
+        epoch_start = time.monotonic()
+        loss_sum, batches = 0.0, 0
         for i_batch, sampled_batch in enumerate(trainloader):
             image_batch, label_batch = sampled_batch['image'], sampled_batch['label']
-            image_batch, label_batch = image_batch.cuda(), label_batch.squeeze(1).cuda()
+            image_batch, label_batch = image_batch.cuda(), label_batch.cuda()
             P = model(image_batch)            
             loss = 0.0
             lc1, lc2 = 0.3, 0.7 #0.3, 0.7
@@ -117,7 +123,7 @@ def trainer_synapse(args, model, snapshot_path):
                     a = int(a)
                     if a < 25 or a > 75 :
                         a = 50
-                    model.k.data = nn.Parameter(torch.tensor(a), requires_grad=False) #Update K
+                    model.k.fill_(a)  # 保持共享 Parameter 的设备、dtype 与对象身份
                     previous_loss = current_loss
             
             #lr_ = base_lr * (1.0 - iter_num / max_iterations) ** 0.9 # we did not use this
@@ -126,39 +132,42 @@ def trainer_synapse(args, model, snapshot_path):
                 param_group['lr'] = lr_
 
             iter_num = iter_num + 1
-            writer.add_scalar('info/lr', lr_, iter_num)
-            writer.add_scalar('info/total_loss', loss, iter_num)
-            
-
-            if iter_num % 50 == 0:
-                logging.info('iteration %d, epoch %d : loss : %f, lr: %f' % (iter_num, epoch_num, loss.item(), lr_))                
-             
-        logging.info('iteration %d, epoch %d : loss : %f, lr: %f' % (iter_num, epoch_num, loss.item(), lr_))        
-       
-        save_mode_path = os.path.join(snapshot_path, 'last.pth')
-        torch.save(model.state_dict(), save_mode_path)
-        performance = 0.0
-        if epoch_num >= 100:
-            performance = inference(args, model, best_performance)
-        save_interval = 50
-
-        if(best_performance <= performance):
-            best_performance = performance
-            save_mode_path = os.path.join(snapshot_path, 'best.pth')
-            torch.save(model.state_dict(), save_mode_path)
-            logging.info("save model to {}".format(save_mode_path))
-            
-        if (epoch_num + 1) % save_interval == 0:
-            save_mode_path = os.path.join(snapshot_path, 'epoch_' + str(epoch_num) + '.pth')
-            torch.save(model.state_dict(), save_mode_path)
-            logging.info("save model to {}".format(save_mode_path))
-
-        if epoch_num >= max_epoch - 1:
-            save_mode_path = os.path.join(snapshot_path, 'epoch_' + str(epoch_num) + '.pth')
-            torch.save(model.state_dict(), save_mode_path)
-            logging.info("save model to {}".format(save_mode_path))
-            iterator.close()
-            break
-
+            loss_sum += loss.item()
+            batches += 1
+            if args.max_train_batches and batches >= args.max_train_batches:
+                break
+        epoch = epoch_num + 1
+        # 每轮仅计算病例级 Dice；入榜和末轮才重新推理并计算作者完整指标。
+        fast = evaluate(args, model, full=False)
+        dice = fast['mean_dice']
+        writer.add_scalar('epoch/loss', loss_sum / batches, epoch)
+        writer.add_scalar('epoch/test_dice', dice, epoch)
+        logging.info('epoch=%d loss=%.6f lr=%g dice=%.4f%% seconds=%.2f', epoch, loss_sum / batches, base_lr, dice*100, time.monotonic()-epoch_start)
+        enter = args.synapse_topk_enabled and should_enter_topk(dice, board, args.synapse_topk_size, args.synapse_topk_dice_threshold)
+        last = args.save_last and epoch == max_epoch
+        best = not args.synapse_topk_enabled and (epoch == 1 or dice > best_performance)
+        if enter or last or best:
+            full = evaluate(args, model, full=True)
+            if not np.isclose(dice, full['mean_dice'], atol=1e-8):
+                raise RuntimeError('Dice-only and full evaluation differ')
+            name = checkpoint_name(epoch, full)
+            if enter or best:
+                atomic_save(model.state_dict(), os.path.join(snapshot_path, name))
+            if enter:
+                board.append({'epoch': epoch, 'rank_dice': dice, 'file': name})
+                board.sort(key=lambda x: (-x['rank_dice'], x['epoch']))
+                # 保留历史曾经入榜的权重，榜单仅包含当前前 N；不自动删除正式实验结果。
+                board = board[:args.synapse_topk_size]
+                with open(os.path.join(snapshot_path, 'topn.json'), 'w') as handle:
+                    json.dump(board, handle, indent=2)
+            if best:
+                best_performance = dice
+                atomic_save(model.state_dict(), os.path.join(snapshot_path, 'best.pth'))
+            if last:
+                atomic_save(model.state_dict(), os.path.join(snapshot_path, 'last_' + name))
+        with open(os.path.join(snapshot_path, 'history.csv'), 'a') as handle:
+            if epoch == 1:
+                handle.write('epoch,loss,test_dice,seconds\n')
+            handle.write(f'{epoch},{loss_sum/batches},{dice},{time.monotonic()-epoch_start}\n')
     writer.close()
     return "Training Finished!"

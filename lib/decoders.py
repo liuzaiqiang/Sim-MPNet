@@ -1,3 +1,5 @@
+# 解码器从 7×7 深层特征逐步恢复至 56×56；跳连相加后执行通道及空间门控，再经 DMW-LA 与卷积。
+# 保留作者 decoder 的 num_k=10、feature_dim=128 和独立 k，不把它机械改为编码器的类别数量。
 import torch
 import torch.nn as nn
 import torch.nn.functional as F

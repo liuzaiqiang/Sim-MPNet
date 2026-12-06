@@ -1,3 +1,5 @@
+# 双编码器：MaxViT 分支使用 256×256，DMW-LA 分支使用 224×224；四个分割头恢复到输入尺寸。
+# 训练对四头所有非空组合监督；测试对四个 logits 求和再按类别取 argmax，不改作者核心结构。
 import os
 import sys
 import numpy as np
@@ -6,6 +8,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 import timm
 import logging
+from pathlib import Path
+from lib.project_paths import DEFAULT_PRETRAINED_DIR
 
 from scipy import ndimage
 from einops.layers.torch import Rearrange
@@ -21,35 +25,42 @@ from lib.dsgim import DSGIM
 
 logger = logging.getLogger(__name__)
 
-def load_pretrained_weights(img_size, model_scale):
+def load_pretrained_weights(img_size, model_scale, use_pretrain=True):
+    # 完整分割 checkpoint 已含编码器参数，测试时不必重复读 ImageNet 权重。
+    root = Path(os.environ.get('PRETRAINED_DIR', str(DEFAULT_PRETRAINED_DIR)))
     
     if(model_scale=='tiny'):
         if img_size==224:
             backbone = maxvit_tiny_rw_224_4out()  # [64, 128, 320, 512]
-            print('Loading:', './pretrained_pth/maxvit/maxvit_tiny_rw_224_sw-7d0dffeb.pth')
-            state_dict = torch.load('./pretrained_pth/maxvit/maxvit_tiny_rw_224_sw-7d0dffeb.pth')
+            weight_path = root / 'maxvit_tiny_rw_224_sw-7d0dffeb.pth'
         elif(img_size==256):
             backbone = maxvit_rmlp_tiny_rw_256_4out()
-            print('Loading:', './pretrained_pth/maxvit/maxvit_rmlp_tiny_rw_256_sw-bbef0ff5.pth')
-            state_dict = torch.load('./pretrained_pth/maxvit/maxvit_rmlp_tiny_rw_256_sw-bbef0ff5.pth')
+            weight_path = root / 'maxvit_rmlp_tiny_rw_256_sw-bbef0ff5.pth'
         else:
             sys.exit(str(img_size)+" is not a valid image size! Currently supported image sizes are 224 and 256.")
     elif(model_scale=='small'):
         if img_size==224:
             backbone = maxvit_rmlp_small_rw_224_4out()  # [64, 128, 320, 512]
-            print('Loading:', './pretrained_pth/maxvit/maxvit_rmlp_small_rw_224_sw-6ef0ae4f.pth')
-            state_dict = torch.load('./pretrained_pth/maxvit/maxvit_rmlp_small_rw_224_sw-6ef0ae4f.pth')
+            weight_path = root / 'maxvit_rmlp_small_rw_224_sw-6ef0ae4f.pth'
         elif(img_size==256):
             backbone = maxxvit_rmlp_small_rw_256_4out()
-            print('Loading:', './pretrained_pth/maxvit/maxxvit_rmlp_small_rw_256_sw-37e217ff.pth')
-            state_dict = torch.load('./pretrained_pth/maxvit/maxxvit_rmlp_small_rw_256_sw-37e217ff.pth')
+            weight_path = root / 'maxxvit_rmlp_small_rw_256_sw-37e217ff.pth'
         else:
             sys.exit(str(img_size)+" is not a valid image size! Currently supported image sizes are 224 and 256.")
     else:
         sys.exit(model_scale+" is not a valid model scale! Currently supported model scales are 'tiny' and 'small'.")
        
-    backbone.load_state_dict(state_dict, strict=False)
-    print('Pretrain weights loaded.')
+    if use_pretrain:
+        print('Loading actual pretrained file:', weight_path, flush=True)
+        state_dict = torch.load(weight_path, map_location='cpu', weights_only=True)
+        info = backbone.load_state_dict(state_dict, strict=False)
+        matched = sum(v.numel() for k,v in backbone.state_dict().items() if k in state_dict and v.shape == state_dict[k].shape)
+        total = sum(v.numel() for v in backbone.state_dict().values())
+        print(f'Pretrain loaded: {matched}/{total} elements; missing={info.missing_keys}; unexpected={info.unexpected_keys}', flush=True)
+        if not matched:
+            raise RuntimeError('No pretrained tensors matched')
+    else:
+        print('Pretrain skipped explicitly for full checkpoint loading.', flush=True)
     return backbone
     
 def decy_coefficient(layers):
@@ -67,7 +78,7 @@ def attention(k, inchannel):
         return mylayer
         
 class SimMPNet(nn.Module):
-    def __init__(self, n_class=1, img_size_s1=(256,256), img_size_s2=(224,224), model_scale='samll', interpolation='bilinear'):
+    def __init__(self, n_class=1, img_size_s1=(256,256), img_size_s2=(224,224), model_scale='small', interpolation='bilinear', use_pretrain=True):
         super(SimMPNet, self).__init__()
         self.in_dim = [96, 192, 384, 768]
         in_dim, key_dim, value_dim, layers = [[96, 192, 384, 768], [96, 192, 384, 768], [96, 192, 384, 768], [2, 2, 6, 2]]
@@ -120,7 +131,7 @@ class SimMPNet(nn.Module):
             nn.ReLU(inplace=True)
         )
         # backbone network initialization with pretrained weight
-        self.backbone1 = load_pretrained_weights(self.img_size_s1[0], self.model_scale)
+        self.backbone1 = load_pretrained_weights(self.img_size_s1[0], self.model_scale, use_pretrain)
         backbone3 = self.backbone1
         self.stem_1 = backbone3.stem
         self.encoder1_1 = backbone3.stages[0]

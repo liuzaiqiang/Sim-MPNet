@@ -1,8 +1,13 @@
 import argparse
+import json
+from pathlib import Path
+from datetime import datetime
+from lib.project_paths import DEFAULT_DATA_DIR, DEFAULT_PRETRAINED_DIR
 import logging
 import os
 import time
 import random
+import sys
 import numpy as np
 
 import torch
@@ -18,13 +23,13 @@ from ptflops import get_model_complexity_info
 parser = argparse.ArgumentParser()
 
 parser.add_argument('--root_path', type=str,
-                    default='./data/Synapse/train_npz', help='root dir for data')
+                    default=str(DEFAULT_DATA_DIR / 'Synapse/train_npz'), help='root dir for data')
 parser.add_argument('--volume_path', type=str,
-                    default='./data/Synapse/test_vol_h5', help='root dir for validation volume data')
+                    default=str(DEFAULT_DATA_DIR / 'Synapse/test_vol_h5'), help='root dir for validation volume data')
 parser.add_argument('--dataset', type=str,
                     default='Synapse', help='experiment_name')
 parser.add_argument('--list_dir', type=str,
-                    default='./lists/lists_Synapse', help='list dir')
+                    default=str(DEFAULT_DATA_DIR / 'Synapse/lists/lists_Synapse'), help='list dir')
 parser.add_argument('--num_classes', type=int,
                     default=9, help='output channel of network')
 parser.add_argument('--max_iterations', type=int,
@@ -43,6 +48,16 @@ parser.add_argument('--img_size', type=int,
 parser.add_argument('--seed', type=int,
                     default=2222, help='random seed')
 
+parser.add_argument('--pretrained_dir', default=str(DEFAULT_PRETRAINED_DIR))
+parser.add_argument('--output_dir', default='model_pth')
+parser.add_argument('--run_dir', default=None)
+parser.add_argument('--num_workers', type=int, default=8)
+parser.add_argument('--synapse_topk_enabled', type=int, choices=[0,1], default=1)
+parser.add_argument('--synapse_topk_size', type=int, default=5)
+parser.add_argument('--synapse_topk_dice_threshold', type=float, default=75.0)
+parser.add_argument('--save_last', type=int, choices=[0,1], default=1)
+parser.add_argument('--max_train_batches', type=int, default=0, help='非零仅用于独立冒烟试验')
+parser.add_argument('--profile', type=int, choices=[0,1], default=1)
 args = parser.parse_args()
 
 
@@ -77,22 +92,21 @@ if __name__ == "__main__":
     args.list_dir = dataset_config[dataset_name]['list_dir']
     args.is_pretrain = True
 
-    args.exp = 'SimMPNet' + dataset_name + str(args.img_size)
-    snapshot_path = "model_pth/{}/{}".format(args.exp, 'SimMPNet')
-    snapshot_path = snapshot_path + '_pretrain' if args.is_pretrain else snapshot_path
-    snapshot_path = snapshot_path+'_'+str(args.max_iterations)[0:2]+'k' if args.max_iterations != 30000 else snapshot_path
-    snapshot_path = snapshot_path + '_epo' +str(args.max_epochs) if args.max_epochs != 30 else snapshot_path
-    snapshot_path = snapshot_path+'_bs'+str(args.batch_size)
-    snapshot_path = snapshot_path + '_lr' + str(args.base_lr) if args.base_lr != 0.01 else snapshot_path
-    snapshot_path = snapshot_path + '_'+str(args.img_size)
-    snapshot_path = snapshot_path + '_s'+str(args.seed) if args.seed!=1234 else snapshot_path
-    current_time = time.strftime("%H%M%S")
-    print("The current time is", current_time)
-    snapshot_path = snapshot_path +'_run'+current_time
-
-    if not os.path.exists(snapshot_path):
-        os.makedirs(snapshot_path)
-    
+    # 固定原作者实际支持的 Synapse 模型变体和类别数；原 forward 的尺寸常量要求 256。
+    if args.img_size != 256 or args.num_classes != 9 or args.n_gpu != 1:
+        raise ValueError('This audited entry supports 256, 9 classes and one GPU')
+    from utils.synapse_repro import validate_split, validate_topk_config
+    validate_split(args, training=True)
+    validate_topk_config(args.synapse_topk_enabled, args.synapse_topk_size, args.synapse_topk_dice_threshold)
+    os.environ['PRETRAINED_DIR'] = args.pretrained_dir
+    root = Path(args.output_dir) / 'Synapse' / 'encoder_small' / f'img_{args.img_size}' / f'batch_{args.batch_size}' / f'epochs_{args.max_epochs}' / f'lr_{args.base_lr}' / f'seed_{args.seed}'
+    snapshot_path = str(Path(args.run_dir) if args.run_dir else root / (datetime.now().strftime('%Y%m%d%H%M%S') + '_' + str(os.getpid())))
+    if args.max_train_batches and 'SMOKE' not in snapshot_path:
+        raise ValueError('Smoke tests require a separate SMOKE run directory')
+    Path(snapshot_path).mkdir(parents=True, exist_ok=False)
+    with open(Path(snapshot_path) / 'config.json', 'w', encoding='utf-8') as handle:
+        json.dump(vars(args), handle, indent=2)
+    print('Run config:', vars(args), 'Python:', sys.version, 'torch:', torch.__version__, 'CUDA:', torch.version.cuda, 'GPU:', torch.cuda.get_device_name(0), flush=True)
     net = SimMPNet(n_class=args.num_classes, img_size_s1=(args.img_size,args.img_size), img_size_s2=(224,224), model_scale='small', interpolation='bilinear')
 
     
@@ -101,10 +115,12 @@ if __name__ == "__main__":
 
     net = net.cuda()
    
-    macs, params = get_model_complexity_info(net, (3, args.img_size, args.img_size), as_strings=True,
-                                           print_per_layer_stat=False, verbose=True)
-    print('{:<30}  {:<8}'.format('Computational complexity: ', macs))
-    print('{:<30}  {:<8}'.format('Number of parameters: ', params))
+    # 保留作者 ptflops 口径，先切换 eval 以避免 profiler 输入写入记忆库。
+    if args.profile:
+        net.eval()
+        macs, params = get_model_complexity_info(net, (3, args.img_size, args.img_size), as_strings=True, print_per_layer_stat=False, verbose=True)
+        print('Author ptflops MACs:', macs, 'Params:', params, flush=True)
+        net.train()
 
     trainer = {'Synapse': trainer_synapse,}
     trainer[dataset_name](args, net, snapshot_path)
