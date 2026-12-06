@@ -9,6 +9,8 @@
 | 真实数据加载/短训练/验证 | NOT RUN |
 | 权重保存重载/完整测试 | NOT RUN |
 | 实际显存、耗时、磁盘 | NOT RUN |
-| 论文图像染色一致性 | NOT RUN |
+| 论文图像染色一致性 | 代码口径已对照，实际 PNG NOT RUN |
+
+已提供 tools/check_reproduction.py：无 CUDA 参数仅执行静态检查；--cuda 增加 DMW-LA 状态不变检查。未在本环境执行该脚本。
 
 没有通过上述实测验收，不建议直接开始正式300轮训练。

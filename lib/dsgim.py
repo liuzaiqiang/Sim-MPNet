@@ -1,3 +1,5 @@
+# DS-GIM：在编码器第三阶段的 14×14 特征上，用 7×7 窗口计算余弦相似度，选择窗口后构造互补空间掩码；保留作者实现。
+# 注意原代码 mask[0] 仅针对 batch 首个样本，且整数掩码可能截断 gamm；这是待核实论文差异，不在本次擅改。
 import os
 import sys
 import numpy as np

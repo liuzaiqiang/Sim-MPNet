@@ -15,7 +15,9 @@ export CUDA_VISIBLE_DEVICES="$CUDA_DEVICE"
 cd "$PROJECT_DIR"
 mkdir -p logs
 LOG_FILE="logs/test_$(date +%Y%m%d%H%M%S)_$$.log"
-args=(--checkpoint "$CHECKPOINT")
+SAVE_PNG="${SAVE_PNG:-1}" # 与 EMCAD 同款 overlay；磁盘不足时设0，仅保留 NPZ。
+SAVE_NIFTI="${SAVE_NIFTI:-0}" # 1额外导出无真实物理空间元数据的 NIfTI。
+args=(--checkpoint "$CHECKPOINT" --save_png "$SAVE_PNG" --save_nifti "$SAVE_NIFTI")
 [[ -z "${VOLUME_PATH:-}" ]] || args+=(--volume_path "$VOLUME_PATH")
 [[ -z "${LIST_DIR:-}" ]] || args+=(--list_dir "$LIST_DIR")
 nohup python -u test_synapse.py "${args[@]}" > "$LOG_FILE" 2>&1 < /dev/null &

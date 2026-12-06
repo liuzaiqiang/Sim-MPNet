@@ -34,7 +34,7 @@ for path in "$ROOT_PATH" "$VOLUME_PATH" "$LIST_DIR"; do [[ -d "$path" ]] || { ec
 for name in train test_vol; do [[ -s "$LIST_DIR/$name.txt" ]] || { echo "Missing $LIST_DIR/$name.txt" >&2; exit 2; }; done
 [[ -f "$PRETRAINED_DIR/maxxvit_rmlp_small_rw_256_sw-37e217ff.pth" ]] || { echo "Missing MaxViT pretrained weight" >&2; exit 2; }
 [[ "$MAX_EPOCHS" =~ ^[1-9][0-9]*$ && "$BATCH_SIZE" =~ ^[1-9][0-9]*$ && "$SEED" =~ ^[0-9]+$ && "$MAX_TRAIN_BATCHES" =~ ^[0-9]+$ ]] || exit 2
-if [[ "$MAX_TRAIN_BATCHES" != 0 ]]; then OUTPUT_DIR="$OUTPUT_DIR/SMOKE"; fi
+if [[ "$MAX_TRAIN_BATCHES" != 0 && "$(basename "$OUTPUT_DIR")" != SMOKE ]]; then OUTPUT_DIR="$OUTPUT_DIR/SMOKE"; fi
 mkdir -p "$PROJECT_DIR/logs"
 TS="$(date +%Y%m%d%H%M%S)"
 RUN_ID="synapse_seed${SEED}_${TS}_${RANDOM}_$"

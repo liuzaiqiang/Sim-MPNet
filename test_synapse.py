@@ -16,6 +16,8 @@ def main():
     parser.add_argument('--volume_path', default=None)
     parser.add_argument('--list_dir', default=None)
     parser.add_argument('--img_size', type=int, default=None)
+    parser.add_argument('--save_png', type=int, choices=[0,1], default=1)
+    parser.add_argument('--save_nifti', type=int, choices=[0,1], default=0)
     args=parser.parse_args()
     checkpoint=Path(args.checkpoint).resolve(strict=True)
     config_path=checkpoint.parent/'config.json'

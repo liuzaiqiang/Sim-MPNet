@@ -44,7 +44,7 @@ def evaluate(args, model, full=False, output=None):
     # 使用 num_workers=0 避免反复启动整病例加载进程、共享内存与句柄累积。
     # inference_mode 配合 DMW-LA 的 training 门控；结束时恢复进入前的模型状态。
     dataset = Synapse_dataset(args.volume_path, args.list_dir, 'test_vol', nclass=9)
-    loader = DataLoader(dataset, batch_size=1, shuffle=False, num_workers=0)
+    loader = DataLoader(dataset, batch_size=1, shuffle=False, num_workers=0, generator=torch.Generator().manual_seed(0))
     was_training = model.training
     model.eval()
     rows = []
@@ -71,6 +71,9 @@ def evaluate(args, model, full=False, output=None):
                     logging.info('case=%s average Dice/HD95/IoU/ASSD=%s',case,np.mean(metrics,axis=0))
                     if output:
                         np.savez_compressed(Path(output)/(case+'.npz'), image=image, gt=gt, prediction=prediction)
+                        if getattr(args,'save_png',False) or getattr(args,'save_nifti',False):
+                            from utils.synapse_exports import export_case
+                            export_case(output,case,image,gt,prediction,args.save_png,args.save_nifti)
                 else:
                     metrics = val_single_volume(batch['image'], batch['label'], model, **kw)
                 values.append(metrics)

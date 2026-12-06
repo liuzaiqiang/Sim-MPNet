@@ -108,6 +108,9 @@ def trainer_synapse(args, model, snapshot_path):
                 loss_dice = dice_loss(iout, label_batch, softmax=True)
                 loss += (lc1 * loss_ce + lc2 * loss_dice)
            
+            # 有限值检查避免 NaN loss 污染整个后续记忆库及优化器状态。
+            if not torch.isfinite(loss):
+                raise FloatingPointError(f'Nonfinite loss at epoch {epoch_num+1}, batch {i_batch}')
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
@@ -158,6 +161,7 @@ def trainer_synapse(args, model, snapshot_path):
                 board.sort(key=lambda x: (-x['rank_dice'], x['epoch']))
                 # 保留历史曾经入榜的权重，榜单仅包含当前前 N；不自动删除正式实验结果。
                 board = board[:args.synapse_topk_size]
+                logging.info('Top-N accepted: %s; board=%s',name,board)
                 with open(os.path.join(snapshot_path, 'topn.json'), 'w') as handle:
                     json.dump(board, handle, indent=2)
             if best:

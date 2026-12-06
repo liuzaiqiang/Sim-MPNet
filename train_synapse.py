@@ -8,6 +8,8 @@ import os
 import time
 import random
 import sys
+import hashlib
+import subprocess
 import numpy as np
 
 import torch
@@ -104,8 +106,25 @@ if __name__ == "__main__":
     if args.max_train_batches and 'SMOKE' not in snapshot_path:
         raise ValueError('Smoke tests require a separate SMOKE run directory')
     Path(snapshot_path).mkdir(parents=True, exist_ok=False)
+    # 将关键资产的身份与训练参数一并保存，方便从任意 checkpoint 回溯实验。
+    def sha256_file(path):
+        digest=hashlib.sha256()
+        with open(path,'rb') as source:
+            for chunk in iter(lambda:source.read(1024*1024),b''):
+                digest.update(chunk)
+        return digest.hexdigest()
+    config=vars(args).copy()
+    config['run_dir']=snapshot_path
+    config['torch_version']=str(torch.__version__)
+    config['cuda_version']=torch.version.cuda
+    config['manifest_sha256']={name:sha256_file(Path(args.list_dir)/(name+'.txt')) for name in ('train','test_vol')}
+    config['pretrained_sha256']=sha256_file(Path(args.pretrained_dir)/'maxxvit_rmlp_small_rw_256_sw-37e217ff.pth')
+    try:
+        config['git_commit']=subprocess.check_output(['git','rev-parse','HEAD'],text=True,stderr=subprocess.DEVNULL).strip()
+    except (OSError,subprocess.CalledProcessError):
+        config['git_commit']='unavailable'
     with open(Path(snapshot_path) / 'config.json', 'w', encoding='utf-8') as handle:
-        json.dump(vars(args), handle, indent=2)
+        json.dump(config, handle, indent=2)
     print('Run config:', vars(args), 'Python:', sys.version, 'torch:', torch.__version__, 'CUDA:', torch.version.cuda, 'GPU:', torch.cuda.get_device_name(0), flush=True)
     net = SimMPNet(n_class=args.num_classes, img_size_s1=(args.img_size,args.img_size), img_size_s2=(224,224), model_scale='small', interpolation='bilinear')
 

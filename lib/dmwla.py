@@ -436,24 +436,24 @@ class DynamicMemoryWeightsLossAttention(nn.Module):
             # 原型池、原型均值及动量投影都是训练状态；仅训练阶段允许 W-LD 写入。
             # no_grad 仅阻止 autograd 建图，不能替代这个状态保护。
             if self.training:
-              with torch.no_grad():
-                phi_k = self.phi_k[0](x)
-                phi_k = torch.transpose(torch.transpose(phi_k, 0, 1).reshape(c, n * h * w), 0,
-                                        1).contiguous()
-                phi_k_atten_proto = torch.matmul(phi_k, self.concept_proto.detach().clone())
-                phi_k_atten_proto = phi_k_atten_proto.reshape(n, h * w, -1)
-                cluster_affinity_phi_k = F.softmax(phi_k_atten_proto, dim=2)
-                cluster_assignment_phi_k = cluster_affinity_phi_k.max(2)[1].reshape(n * h * w, )
+                with torch.no_grad():
+                    phi_k = self.phi_k[0](x)
+                    phi_k = torch.transpose(torch.transpose(phi_k, 0, 1).reshape(c, n * h * w), 0,
+                                            1).contiguous()
+                    phi_k_atten_proto = torch.matmul(phi_k, self.concept_proto.detach().clone())
+                    phi_k_atten_proto = phi_k_atten_proto.reshape(n, h * w, -1)
+                    cluster_affinity_phi_k = F.softmax(phi_k_atten_proto, dim=2)
+                    cluster_assignment_phi_k = cluster_affinity_phi_k.max(2)[1].reshape(n * h * w, )
 
 
-                self.forward_update_pool(phi_k, cluster_assignment_phi_k, momentum=self.cp_momentum)
+                    self.forward_update_pool(phi_k, cluster_assignment_phi_k, momentum=self.cp_momentum)
 
 
-                self.computate_prototypes()
+                    self.computate_prototypes()
 
 
-                for param_q, param_k in zip(self.phi.parameters(), self.phi_k[0].parameters()):
-                    param_k.data = param_k.data * self.cp_phi_momentum + param_q.data * (1. - self.cp_phi_momentum)
+                    for param_q, param_k in zip(self.phi.parameters(), self.phi_k[0].parameters()):
+                        param_k.data = param_k.data * self.cp_phi_momentum + param_q.data * (1. - self.cp_phi_momentum)
 
             if evaluation:
                 return o + x, cluster_affinity
